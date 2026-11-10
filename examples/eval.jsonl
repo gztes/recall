@@ -1,0 +1,15 @@
+{"question": "why do we divide by the square root of the dimension in transformers", "expected": "ml/attention.md"}
+{"question": "how does a neural network compute gradients for all its weights", "expected": "ml/backprop.md"}
+{"question": "why did residual connections help very deep networks", "expected": "ml/backprop.md"}
+{"question": "my model has low training error but high validation error, what is wrong", "expected": "ml/bias-variance.md"}
+{"question": "how does dropout reduce overfitting", "expected": "ml/bias-variance.md"}
+{"question": "how do vector databases find similar documents quickly", "expected": "ml/embeddings.md"}
+{"question": "how much of my money should I put on a bet when I have an advantage", "expected": "quant/kelly.md"}
+{"question": "what happens if you bet too aggressively even with an edge", "expected": "quant/kelly.md"}
+{"question": "why doesn't the expected return of the stock matter for option prices", "expected": "quant/black-scholes.md"}
+{"question": "what does the volatility smile tell us", "expected": "quant/black-scholes.md"}
+{"question": "how can I tell if my best backtest is just luck from trying many strategies", "expected": "quant/deflated-sharpe.md"}
+{"question": "why do turbulent market days come in clusters", "expected": "quant/garch.md"}
+{"question": "is rereading my notes a good way to revise", "expected": "study/active-recall.md"}
+{"question": "how should I study a maths textbook", "expected": "study/active-recall.md"}
+{"question": "what kind of side project impresses recruiters", "expected": "study/projects.md"}

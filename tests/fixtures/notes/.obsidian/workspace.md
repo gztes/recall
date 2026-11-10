@@ -1,0 +1,1 @@
+hidden plugin config

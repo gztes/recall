@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+# the vector index is built locally from your notes; never commit it
+.recall/

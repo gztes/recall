@@ -1,0 +1,1 @@
+Plain text notes count too. Gradient descent follows the negative gradient.

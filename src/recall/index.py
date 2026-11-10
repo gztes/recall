@@ -1,0 +1,137 @@
+"""Steps 2-4 of RAG: chunk, embed, store, and retrieve.
+
+- Chunk: each note is cut into overlapping pieces of ~`chunk_size` tokens, so a
+  long note doesn't drown its one relevant paragraph.
+- Embed: every chunk becomes a vector. Similar meaning -> nearby vectors.
+- Store: vectors live in a local Chroma database under `home/chroma`.
+- Retrieve: the question is embedded the same way and the k nearest chunks
+  (cosine similarity) come back.
+
+A manifest (`home/manifest.json`, note path -> content hash) makes re-indexing
+incremental: only new or edited notes are embedded again.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+import chromadb
+from chromadb.config import Settings
+from llama_index.core import Document, VectorStoreIndex
+from llama_index.core.embeddings import BaseEmbedding
+from llama_index.core.node_parser import SentenceSplitter
+from llama_index.vector_stores.chroma import ChromaVectorStore
+
+from recall.loader import Note
+
+DEFAULT_EMBED_MODEL = "BAAI/bge-small-en-v1.5"
+
+
+@dataclass(frozen=True)
+class Hit:
+    path: str
+    title: str
+    text: str
+    score: float  # cosine similarity, higher is closer
+
+
+@dataclass(frozen=True)
+class SyncReport:
+    added: int
+    updated: int
+    removed: int
+    unchanged: int
+
+
+def default_embed_model() -> BaseEmbedding:
+    # Runs locally on CPU via ONNX; downloads ~130 MB the first time.
+    from llama_index.embeddings.fastembed import FastEmbedEmbedding
+
+    return FastEmbedEmbedding(model_name=DEFAULT_EMBED_MODEL)
+
+
+class NoteIndex:
+    def __init__(
+        self,
+        home: Path | str,
+        embed_model: BaseEmbedding | None = None,
+        chunk_size: int = 512,
+        chunk_overlap: int = 64,
+    ):
+        self.home = Path(home)
+        self.home.mkdir(parents=True, exist_ok=True)
+        self._manifest_path = self.home / "manifest.json"
+        self._manifest: dict[str, str] = (
+            json.loads(self._manifest_path.read_text(encoding="utf-8"))
+            if self._manifest_path.exists()
+            else {}
+        )
+        client = chromadb.PersistentClient(
+            path=str(self.home / "chroma"), settings=Settings(anonymized_telemetry=False)
+        )
+        self._collection = client.get_or_create_collection(
+            "notes", metadata={"hnsw:space": "cosine"}
+        )
+        self._index = VectorStoreIndex.from_vector_store(
+            ChromaVectorStore(chroma_collection=self._collection),
+            embed_model=embed_model or default_embed_model(),
+        )
+        self._splitter = SentenceSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
+
+    def sync(self, notes: list[Note]) -> SyncReport:
+        current = {n.path: n for n in notes}
+        added = updated = unchanged = 0
+
+        removed = [p for p in self._manifest if p not in current]
+        for path in removed:
+            self._index.delete_ref_doc(path)
+            del self._manifest[path]
+
+        for path, n in current.items():
+            old_sha = self._manifest.get(path)
+            if old_sha == n.sha:
+                unchanged += 1
+                continue
+            if old_sha is None:
+                added += 1
+            else:
+                updated += 1
+                self._index.delete_ref_doc(path)
+            self._insert(n)
+            self._manifest[path] = n.sha
+            self._save_manifest()  # after each note, so an interrupted run resumes
+
+        self._save_manifest()
+        return SyncReport(added, updated, len(removed), unchanged)
+
+    def search(self, query: str, k: int = 5) -> list[Hit]:
+        if self.chunk_count() == 0:
+            return []
+        results = self._index.as_retriever(similarity_top_k=k).retrieve(query)
+        return [
+            Hit(
+                path=r.node.metadata["path"],
+                title=r.node.metadata["title"],
+                text=r.node.get_content(),
+                score=max(0.0, min(1.0, r.score or 0.0)),
+            )
+            for r in results
+        ]
+
+    def chunk_count(self) -> int:
+        return self._collection.count()
+
+    def _insert(self, n: Note) -> None:
+        doc = Document(
+            id_=n.path,
+            text=n.text,
+            metadata={"path": n.path, "title": n.title},
+            # the title helps the embedding find the note; the path is just bookkeeping
+            excluded_embed_metadata_keys=["path"],
+        )
+        self._index.insert_nodes(self._splitter.get_nodes_from_documents([doc]))
+
+    def _save_manifest(self) -> None:
+        self._manifest_path.write_text(json.dumps(self._manifest, indent=1), encoding="utf-8")
