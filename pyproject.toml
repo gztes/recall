@@ -1,7 +1,7 @@
 [project]
 name = "recall"
 version = "0.1.0"
-description = "Ask questions about your own notes. Local embeddings, Chroma vector store, answers from Claude with citations."
+description = "Ask questions about your own notes. Local embeddings, Chroma vector store, answers from Claude or a local model with citations."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -12,6 +12,7 @@ dependencies = [
     "fastembed>=0.4",
     "chromadb>=0.6",
     "anthropic>=0.40",
+    "numpy>=1.26",
     "python-dotenv>=1.0",
 ]
 

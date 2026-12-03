@@ -61,3 +61,80 @@ def test_index_uses_the_tokenizer():
 
 def test_empty_collection_gives_empty_index():
     assert build_index({}) == {}
+
+
+# ---- Step 3: TF-IDF ---------------------------------------------------------
+import pytest  # noqa: E402
+
+from recall.bm25 import idf, tfidf_scores  # noqa: E402
+
+DOCS = {
+    "a.md": "kelly kelly bet",
+    "b.md": "bet risk",
+    "c.md": "bet size bet risk",
+    "d.md": "attention model token",
+}
+INDEX = build_index(DOCS)
+
+
+def test_idf_of_a_rare_word_is_high():
+    assert idf("kelly", INDEX, 4) == pytest.approx(1.386, abs=0.001)
+
+
+def test_idf_of_a_common_word_is_low():
+    assert idf("bet", INDEX, 4) == pytest.approx(0.288, abs=0.001)
+
+
+def test_idf_of_an_unknown_word_is_zero():
+    assert idf("zebra", INDEX, 4) == 0
+
+
+def test_tfidf_matches_the_worked_example():
+    scores = tfidf_scores("kelly bet", INDEX, 4)
+    assert scores == pytest.approx({"a.md": 3.060, "b.md": 0.288, "c.md": 0.575}, abs=0.001)
+
+
+def test_tfidf_tokenizes_the_query():
+    assert tfidf_scores("What is the KELLY?", INDEX, 4).keys() == {"a.md"}
+
+
+def test_tfidf_of_an_unknown_word_is_empty():
+    assert tfidf_scores("zebra", INDEX, 4) == {}
+
+
+# ---- Step 4: BM25 -----------------------------------------------------------
+from recall.bm25 import bm25_idf, bm25_scores  # noqa: E402
+
+LENGTHS = {"a.md": 3, "b.md": 2, "c.md": 4, "d.md": 3}
+
+
+def test_bm25_idf_matches_the_worked_example():
+    assert bm25_idf("kelly", INDEX, 4) == pytest.approx(1.204, abs=0.001)
+    assert bm25_idf("bet", INDEX, 4) == pytest.approx(0.357, abs=0.001)
+
+
+def test_bm25_idf_of_an_unknown_word_is_zero():
+    assert bm25_idf("zebra", INDEX, 4) == 0
+
+
+def test_bm25_idf_stays_positive_for_a_word_in_every_note():
+    index = build_index({"a.md": "bet", "b.md": "bet"})
+    assert bm25_idf("bet", index, 2) > 0
+
+
+def test_bm25_matches_the_worked_example():
+    scores = bm25_scores("kelly bet", INDEX, LENGTHS)
+    assert scores == pytest.approx({"a.md": 2.077, "b.md": 0.420, "c.md": 0.460}, abs=0.001)
+
+
+def test_bm25_ranks_the_shorter_note_first_on_equal_counts():
+    scores = bm25_scores("risk", INDEX, LENGTHS)
+    assert scores == pytest.approx({"b.md": 0.815, "c.md": 0.603}, abs=0.001)
+
+
+def test_bm25_of_an_unknown_word_is_empty():
+    assert bm25_scores("zebra", INDEX, LENGTHS) == {}
+
+
+def test_bm25_of_an_empty_collection_is_empty():
+    assert bm25_scores("kelly", {}, {}) == {}

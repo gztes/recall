@@ -1,11 +1,12 @@
 """Keyword search from scratch: tokenizer -> inverted index -> TF-IDF -> BM25.
 
-Written by hand (no search libraries) to learn how keyword search works, then
-combined with the embedding search in index.py for hybrid retrieval.
+Uses no search libraries. Written as a learning project: the BM25 scoring and parts
+of TF-IDF were written with an AI assistant. index.py combines this with embedding search.
 """
 
 from __future__ import annotations
 
+import math
 import re
 
 # Words so common they say nothing about what a note is about.
@@ -61,3 +62,62 @@ def build_index(docs: dict[str, str]) -> dict[str, dict[str, int]]:
                 index[term][note] = 0
             index[term][note] += 1  # count it, per note
     return index
+
+
+# ---------------------------------------------------------------------------
+# Step 3: TF-IDF
+#
+# idf(term): how much a word tells you. ln(N / df), where N is the number of
+# notes and df is how many notes contain the term. A word in no note scores 0.
+#
+# tfidf_scores(query): for each note sharing a word with the query, add up
+# count * idf over the query's words. Notes that share none are left out.
+# ---------------------------------------------------------------------------
+def idf(term: str, index: dict[str, dict[str, int]], n_docs: int) -> float:
+    if term not in index: return 0
+    return math.log(n_docs / len(index[term]))
+
+
+def tfidf_scores(query: str, index: dict[str, dict[str, int]], n_docs: int) -> dict[str, float]:
+    scores = {}
+    for term in tokenize(query):
+        if term not in index: continue
+        for note, count in index[term].items():
+            if note not in scores: scores[note] = 0
+            scores[note] += count * idf(term, index, n_docs)
+    return scores
+
+
+# ---------------------------------------------------------------------------
+# Step 4: BM25
+#
+# TF-IDF with two fixes: repetition levels off (K1), and long notes are
+# penalised (B). `lengths` is note -> number of tokens.
+#
+#   bm25_idf = ln(1 + (N - df + 0.5) / (df + 0.5))
+#   score    = bm25_idf * f * (K1 + 1) / (f + K1 * (1 - B + B * length / average))
+# ---------------------------------------------------------------------------
+K1 = 1.5
+B = 0.75
+
+
+def bm25_idf(term: str, index: dict[str, dict[str, int]], n_docs: int) -> float:
+    if term not in index: return 0
+    df = len(index[term])
+    return math.log(1 + (n_docs - df + 0.5) / (df + 0.5))
+
+
+def bm25_scores(
+    query: str, index: dict[str, dict[str, int]], lengths: dict[str, int]
+) -> dict[str, float]:
+    if not lengths: return {}
+    n_docs = len(lengths)
+    average = sum(lengths.values()) / n_docs
+    scores = {}
+    for term in tokenize(query):
+        if term not in index: continue
+        for note, count in index[term].items():
+            if note not in scores: scores[note] = 0
+            bottom = count + K1 * (1 - B + B * lengths[note] / average)
+            scores[note] += bm25_idf(term, index, n_docs) * count * (K1 + 1) / bottom
+    return scores

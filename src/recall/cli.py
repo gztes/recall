@@ -27,10 +27,11 @@ def _parser() -> argparse.ArgumentParser:
     sp.add_argument("-k", type=int, default=5)
     common(sp)
 
-    sp = sub.add_parser("ask", help="answer from your notes with Claude, with citations")
+    sp = sub.add_parser("ask", help="answer from your notes with Claude or a local model, with citations")
     sp.add_argument("question")
     sp.add_argument("-k", type=int, default=6)
-    sp.add_argument("--model", default=os.environ.get("RECALL_MODEL"))
+    sp.add_argument("--model")
+    sp.add_argument("--local", action="store_true", help="answer with a local Ollama model, nothing leaves this machine")
     common(sp)
 
     sp = sub.add_parser("eval", help="score retrieval against a JSONL of questions")
@@ -38,6 +39,39 @@ def _parser() -> argparse.ArgumentParser:
     sp.add_argument("-k", type=int, default=5)
     common(sp)
     return p
+
+
+class AskError(Exception):
+    """A failed `ask`, with a message fit to print."""
+
+
+def _ask_local(args, hits):
+    from recall.local import DEFAULT_LOCAL_MODEL, DEFAULT_URL, LocalModelError, answer_local
+
+    model = args.model or os.environ.get("RECALL_LOCAL_MODEL") or DEFAULT_LOCAL_MODEL
+    url = os.environ.get("RECALL_OLLAMA_URL") or DEFAULT_URL
+    try:
+        return answer_local(args.question, hits, model=model, url=url)
+    except LocalModelError as e:
+        raise AskError(str(e)) from e
+
+
+def _ask_claude(args, hits):
+    import anthropic
+
+    from recall.answer import DEFAULT_MODEL, answer
+
+    model = args.model or os.environ.get("RECALL_MODEL") or DEFAULT_MODEL
+    try:
+        return answer(args.question, hits, client=anthropic.Anthropic(), model=model)
+    except anthropic.AuthenticationError as e:
+        raise AskError("Claude rejected the API key. Check ANTHROPIC_API_KEY in .env.") from e
+    except anthropic.APIConnectionError as e:
+        raise AskError("Couldn't reach the Claude API. Check your connection.") from e
+    except TypeError as e:  # raised by the SDK when no credentials are configured at all
+        raise AskError(
+            f"No Claude credentials found ({e}). Put ANTHROPIC_API_KEY in .env or run `ant auth login`."
+        ) from e
 
 
 def main(argv: list[str] | None = None, embed_model=None) -> int:
@@ -89,21 +123,11 @@ def main(argv: list[str] | None = None, embed_model=None) -> int:
         return 0
 
     if args.cmd == "ask":
-        import anthropic
-
-        from recall.answer import DEFAULT_MODEL, answer
-
         hits = idx.search(args.question, k=args.k)
         try:
-            result = answer(args.question, hits, client=anthropic.Anthropic(), model=args.model or DEFAULT_MODEL)
-        except anthropic.AuthenticationError:
-            print("Claude rejected the API key. Check ANTHROPIC_API_KEY in .env.")
-            return 1
-        except anthropic.APIConnectionError:
-            print("Couldn't reach the Claude API. Check your connection.")
-            return 1
-        except TypeError as e:  # raised by the SDK when no credentials are configured at all
-            print(f"No Claude credentials found ({e}). Put ANTHROPIC_API_KEY in .env or run `ant auth login`.")
+            result = _ask_local(args, hits) if args.local else _ask_claude(args, hits)
+        except AskError as e:
+            print(e)
             return 1
         print(result.text)
         if result.cited:
@@ -111,6 +135,9 @@ def main(argv: list[str] | None = None, embed_model=None) -> int:
             for i, h in enumerate(hits, start=1):
                 if h in result.cited:
                     print(f"  [{i}] {h.path}")
+                    if args.local:  # small models misread, so show what they read
+                        print(textwrap.indent(h.text.strip(), "      "))
+                        print()
         return 0
     return 2
 
