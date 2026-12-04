@@ -6,13 +6,13 @@ Ask questions about your own notes and get answers that cite the exact note they
 
 ```text
 $ recall search "how big should my position be" -k 2
-[1] 0.63  quant/kelly.md
+[1] 0.52  ml/bias-variance.md
+    # Bias-variance tradeoff A model's expected error splits into bias (wrong assumptions, underfitting), variance (sensitivity to the particular training [...]
+[2] 0.54  quant/kelly.md
     # Kelly criterion Kelly tells you what fraction of your bankroll to stake on a bet with a known edge: edge divided by odds. It maximises the long-run [...]
-[2] 0.62  ml/attention.md
-    # Attention Attention lets every token in a sequence look at every other token and decide how much each one matters for its own representation. Each token [...]
 ```
 
-The note never says "position", but the Kelly note still comes first. That's semantic search at work. `recall ask` then hands the top chunks to Claude, which answers and cites them as `[1]`, `[2]`.
+The note never says "position", but semantic search still finds the Kelly note (highest similarity, 0.54). Keyword search has no useful word to match here and pushes another note above it, which is the cost of combining the two (see Results). `recall ask` hands the top chunks to Claude, or to a local model with `--local`, which answers and cites them as `[1]`, `[2]`.
 
 ## How it works
 
@@ -22,9 +22,12 @@ flowchart LR
     B -->|split ~512 tokens, 64 overlap| C[Chunks]
     C -->|bge-small embeddings, local| D[(Chroma vector DB)]
     Q[Question] -->|same embedding model| E[Query vector]
-    E -->|top-k by cosine similarity| D
-    D --> F[Numbered sources]
-    F -->|answer only from these, cite n| G[Claude]
+    E -->|cosine similarity| D
+    Q -->|same words| K[BM25 keyword ranking]
+    D --> M[Merge rankings]
+    K --> M
+    M -->|top-k| F[Numbered sources]
+    F -->|answer only from these, cite n| G[Claude or local Ollama model]
     G --> H[Answer + citations]
 ```
 
@@ -32,26 +35,27 @@ flowchart LR
 |---|---|---|
 | Load | `src/recall/loader.py` | Reads `.md`/`.txt`, skips hidden folders like `.obsidian`, strips YAML frontmatter, takes the title from the first heading, hashes the content. |
 | Chunk, embed, store | `src/recall/index.py` | Splits each note into overlapping chunks, embeds them with `BAAI/bge-small-en-v1.5` on CPU, stores them in Chroma. A manifest of content hashes means re-indexing only re-embeds notes that changed. |
-| Retrieve | `src/recall/index.py` | Embeds the question with the same model and returns the k nearest chunks. |
-| Generate | `src/recall/answer.py` | Pastes the chunks into the prompt as numbered sources, tells Claude to answer only from them and cite `[n]`, then maps the citations back to files. |
+| Retrieve | `src/recall/index.py` | Ranks chunks by embedding similarity and by BM25, and merges the two rankings (reciprocal rank fusion). |
+| Keyword scoring | `src/recall/bm25.py` | Tokenizer, inverted index, TF-IDF and BM25 with no search library. |
+| Generate | `src/recall/answer.py` | Pastes the chunks into the prompt as numbered sources, tells Claude to answer only from them and cite `[n]`, then maps the citations back to files. `src/recall/local.py` does the same with Ollama. |
 | Evaluate | `src/recall/evaluate.py` | Scores retrieval with hit rate@k and MRR against a set of questions with known answers. |
 
 ## Results
 
-Retrieval on the bundled example notes (10 notes on ML, quant finance and studying), with 15 questions deliberately worded differently from the notes, so keyword matching alone wouldn't find them:
+Retrieval on the bundled example notes (10 notes on ML, quant finance and studying), with 15 questions deliberately worded differently from the notes:
 
-| Metric | Score |
-|---|---|
-| Hit rate @3 (right note in the top 3) | **100%** (15/15) |
-| Hit rate @1 (right note ranked first) | 80% (12/15) |
-| MRR | **0.89** |
+| Metric | Embeddings only | Hybrid |
+|---|---|---|
+| Hit rate @3 (right note in the top 3) | 100% (15/15) | **100%** (15/15) |
+| Hit rate @1 (right note ranked first) | 80% (12/15) | **87%** (13/15) |
+| MRR | 0.89 | **0.93** |
 
 ```bash
 recall index examples/notes
 recall eval examples/eval.jsonl -k 3
 ```
 
-The misses show where it struggles. Note also how close the scores above are (0.63 vs 0.62): a small embedding model separates topics only narrowly. "Why do we divide by the square root of the dimension in transformers" put the attention note third. The note says "key dimension" and "softmax saturation", and a small embedding model doesn't fully connect "transformers" to "attention". That's the case for trying a larger embedding model or adding a reranker (see Next steps).
+Fifteen questions over ten notes is a small test. Hybrid search is better on average but not on every question: the example at the top is one where it ranks the right note lower than embeddings alone.
 
 ## Quick start
 
@@ -60,40 +64,42 @@ Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/).
 ```bash
 git clone https://github.com/gztes/recall && cd recall
 uv venv && uv pip install -e ".[dev]"
-cp .env.example .env            # add ANTHROPIC_API_KEY, only needed for `ask`
+cp .env.example .env            # add ANTHROPIC_API_KEY, only needed for `ask` without --local
 
 recall index ~/path/to/your/notes   # first run downloads the ~130 MB embedding model
 recall search "kelly criterion"     # retrieval only, no API call
 recall ask "what did I write about the kelly criterion?"
+recall ask "what did I write about the kelly criterion?" --local   # Ollama, no API key
 ```
+
+`--local` needs [Ollama](https://ollama.com) and a model (`ollama pull qwen3:1.7b`). It only talks to this machine, and prints each cited passage in full. Check those: in trials the 1.7B model misread its sources and gave confidently wrong numbers. It is also slow on a CPU, from about 30 seconds to several minutes per question.
 
 The index lives in `.recall/` (git-ignored). Run `recall index` again after editing notes. Only changed notes are re-embedded.
 
 ## Design decisions
 
-- **Local embeddings, cloud generation.** Embedding every note is the high-volume step, so it runs locally and for free (FastEmbed, ONNX on CPU). Only the question and the few retrieved chunks go to Claude. That keeps most of the notes on the machine and the cost per question to cents.
+- **Local embeddings, cloud generation by default.** Embedding every note is the high-volume step, so it runs locally and for free (FastEmbed, ONNX on CPU). Only the question and the few retrieved chunks go to Claude. That keeps most of the notes on the machine and the cost per question to cents.
 - **Chunking with overlap.** Whole notes would bury the one relevant paragraph in a long file. Chunks of about 512 tokens with 64 tokens of overlap keep a sentence that crosses a boundary from being cut in half. The note title goes into each chunk's embedding text, so the topic stays attached to its chunks.
 - **Numbered sources and forced citations.** The model is told to answer only from the sources and to say so when they don't contain the answer. The citation numbers are parsed and mapped back to file paths, and out-of-range numbers are dropped, so every claim can be checked against a real file.
 - **Incremental indexing.** A manifest of SHA-256 hashes per note decides what to re-embed. The manifest is saved after each note, so an interrupted run resumes instead of starting over.
 - **Retrieval is what gets measured.** Generation quality is hard to score automatically, but if retrieval misses the right note, no model can answer from it. So the eval checks retrieval with standard IR metrics, and `pytest -m slow` fails if quality drops below hit@3 = 0.9.
-- **Tests run offline.** The unit tests swap the real model for a deterministic bag-of-words embedding, and the Claude client for a recording fake, so the 32 fast tests run in seconds with no network.
+- **Tests run offline.** The unit tests swap the real model for a deterministic bag-of-words embedding, and the Claude client for a recording fake, so the 73 fast tests run in seconds with no network.
 
 ## Tests
 
 ```bash
-pytest            # 32 fast tests, offline
+pytest            # 73 fast tests, offline
 pytest -m slow    # end-to-end retrieval quality with the real embedding model
 ```
 
 ## Next steps
 
-- Hybrid search: combine BM25 keyword scores with vector scores, to help exact terms like ticker symbols or acronyms.
-- A cross-encoder reranker over the top 20 chunks, to fix the rank-3 misses above.
+- A cross-encoder reranker over the top 20 chunks, to fix questions where the right note is found but not first.
 - Compare embedding models (bge-small vs bge-base vs a multilingual model for French notes) with the same eval.
 - PDF support.
 
 ## Stack
 
-Python · LlamaIndex · ChromaDB · FastEmbed (`bge-small-en-v1.5`) · Claude (Anthropic SDK) · pytest
+Python · LlamaIndex · ChromaDB · FastEmbed (`bge-small-en-v1.5`) · Claude (Anthropic SDK) · Ollama (optional) · pytest
 
 MIT licensed.

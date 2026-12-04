@@ -4,8 +4,9 @@
   long note doesn't drown its one relevant paragraph.
 - Embed: every chunk becomes a vector. Similar meaning -> nearby vectors.
 - Store: vectors live in a local Chroma database under `home/chroma`.
-- Retrieve: the question is embedded the same way and the k nearest chunks
-  (cosine similarity) come back.
+- Retrieve: the question is embedded the same way and compared with every chunk
+  (cosine similarity). A BM25 keyword ranking is merged in, so exact names and
+  numbers are found too.
 
 A manifest (`home/manifest.json`, note path -> content hash) makes re-indexing
 incremental: only new or edited notes are embedded again.
@@ -18,15 +19,19 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import chromadb
+import numpy as np
 from chromadb.config import Settings
 from llama_index.core import Document, VectorStoreIndex
 from llama_index.core.embeddings import BaseEmbedding
 from llama_index.core.node_parser import SentenceSplitter
 from llama_index.vector_stores.chroma import ChromaVectorStore
 
+from recall.bm25 import bm25_scores, build_index, tokenize
 from recall.loader import Note
 
 DEFAULT_EMBED_MODEL = "BAAI/bge-small-en-v1.5"
+RRF_K = 60  # the usual value: stops the very top ranks from dominating
+POOL = 50  # how many results each search contributes
 
 
 @dataclass(frozen=True)
@@ -74,9 +79,10 @@ class NoteIndex:
         self._collection = client.get_or_create_collection(
             "notes", metadata={"hnsw:space": "cosine"}
         )
+        self._embed_model = embed_model or default_embed_model()
         self._index = VectorStoreIndex.from_vector_store(
             ChromaVectorStore(chroma_collection=self._collection),
-            embed_model=embed_model or default_embed_model(),
+            embed_model=self._embed_model,
         )
         self._splitter = SentenceSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
 
@@ -109,16 +115,37 @@ class NoteIndex:
     def search(self, query: str, k: int = 5) -> list[Hit]:
         if self.chunk_count() == 0:
             return []
-        results = self._index.as_retriever(similarity_top_k=k).retrieve(query)
+        stored = self._collection.get(include=["documents", "metadatas", "embeddings"])
+        chunks = dict(zip(stored["ids"], stored["documents"]))
+        meta = dict(zip(stored["ids"], stored["metadatas"]))
+
+        similarity = dict(zip(stored["ids"], self._similarities(query, stored["embeddings"])))
+        lengths = {i: len(tokenize(text)) for i, text in chunks.items()}
+        keyword = bm25_scores(query, build_index(chunks), lengths)
+
+        # Reciprocal rank fusion: the two scores aren't on the same scale, so
+        # combine positions instead. High in either list is good, in both is best.
+        fused: dict[str, float] = {}
+        for scores in (similarity, keyword):
+            best = sorted(scores, key=scores.get, reverse=True)[:POOL]
+            for rank, i in enumerate(best, start=1):
+                fused[i] = fused.get(i, 0.0) + 1 / (RRF_K + rank)
+
         return [
             Hit(
-                path=r.node.metadata["path"],
-                title=r.node.metadata["title"],
-                text=r.node.get_content(),
-                score=max(0.0, min(1.0, r.score or 0.0)),
+                path=meta[i]["path"],
+                title=meta[i]["title"],
+                text=chunks[i],
+                score=max(0.0, min(1.0, similarity[i])),
             )
-            for r in results
+            for i in sorted(fused, key=fused.get, reverse=True)[:k]
         ]
+
+    def _similarities(self, query: str, embeddings) -> list[float]:
+        q = np.asarray(self._embed_model.get_query_embedding(query))
+        m = np.asarray(embeddings)
+        norms = np.linalg.norm(m, axis=1) * np.linalg.norm(q)
+        return (m @ q / np.where(norms == 0, 1, norms)).tolist()
 
     def chunk_count(self) -> int:
         return self._collection.count()

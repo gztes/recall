@@ -38,6 +38,16 @@ def build_messages(question: str, hits: list[Hit]) -> tuple[str, str]:
     return SYSTEM, f"Sources:\n\n{sources}\n\nQuestion: {question}"
 
 
+def cited_hits(text: str, hits: list[Hit]) -> list[Hit]:
+    cited, seen = [], set()
+    for m in CITATION.finditer(text):
+        n = int(m.group(1))
+        if 1 <= n <= len(hits) and n not in seen:
+            seen.add(n)
+            cited.append(hits[n - 1])
+    return cited
+
+
 def answer(question: str, hits: list[Hit], client, model: str = DEFAULT_MODEL) -> Answer:
     if not hits:
         return Answer(NO_ANSWER)
@@ -57,10 +67,4 @@ def answer(question: str, hits: list[Hit], client, model: str = DEFAULT_MODEL) -
         return Answer("Claude declined to answer this one. Try rephrasing the question.")
 
     text = "".join(b.text for b in response.content if b.type == "text").strip()
-    cited, seen = [], set()
-    for m in CITATION.finditer(text):
-        n = int(m.group(1))
-        if 1 <= n <= len(hits) and n not in seen:
-            seen.add(n)
-            cited.append(hits[n - 1])
-    return Answer(text, cited)
+    return Answer(text, cited_hits(text, hits))

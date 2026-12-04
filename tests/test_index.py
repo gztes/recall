@@ -68,3 +68,13 @@ def test_long_note_is_split_into_several_chunks(tmp_path, embed):
     idx = NoteIndex(tmp_path, embed_model=embed, chunk_size=128, chunk_overlap=16)
     idx.sync([note("long.md", long_text)])
     assert idx.chunk_count() > 1
+
+
+def test_search_finds_an_exact_term_that_embeddings_rank_last(tmp_path, embed):
+    # the test embedding ignores digits, so only keyword search can see "1987"
+    notes = [Note(f"n{i}.md", "Report", "quarterly report", f"n{i}") for i in range(7)]
+    target = "report 1987 about sourdough bakeries opening near several northern harbours"
+    notes.append(Note("target.md", "Report", target, "t"))
+    idx = NoteIndex(tmp_path, embed_model=embed)
+    idx.sync(notes)
+    assert "target.md" in [h.path for h in idx.search("report 1987", k=5)]
