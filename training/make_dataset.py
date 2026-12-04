@@ -19,6 +19,7 @@ from recall.answer import build_messages
 from recall.distill import clean_question, keep_answer, too_similar
 from recall.index import NoteIndex
 from recall.local import answer_local
+from recall.quiz import ASK_FOR_QUESTION
 
 TEACHER = "qwen3:4b-instruct"
 OUT = Path(".recall/distill/train.jsonl")
@@ -29,11 +30,6 @@ HELD_OUT = [
     "What is the circularity percentage of remanufacturing and recycling?",
     "When should a company not use blockchain?",
 ]
-ASK_FOR_QUESTION = (
-    "Below is a passage from a student's notes. Write ONE specific question that this "
-    "passage answers, the kind a student revising for an exam would ask: a number, a "
-    "definition, a condition, a comparison or a calculation. Reply with only the question.\n\n"
-)
 
 
 def chat(prompt: str) -> str:

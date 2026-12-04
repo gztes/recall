@@ -1,4 +1,4 @@
-"""Command line: recall index | search | ask | eval."""
+"""Command line: recall index | search | ask | chat | quiz | eval."""
 
 from __future__ import annotations
 
@@ -34,6 +34,16 @@ def _parser() -> argparse.ArgumentParser:
     sp.add_argument("--local", action="store_true", help="answer with a local Ollama model, nothing leaves this machine")
     common(sp)
 
+    sp = sub.add_parser("chat", help="type questions in a loop; answers come from a local model")
+    sp.add_argument("-k", type=int, default=6)
+    sp.add_argument("--model", help="Ollama model (default: RECALL_LOCAL_MODEL, else qwen3:1.7b)")
+    common(sp)
+
+    sp = sub.add_parser("quiz", help="read a passage from your notes, then answer a question on it")
+    sp.add_argument("topic", nargs="?", help="what to be quizzed on (default: anything in your notes)")
+    sp.add_argument("--model", help="Ollama model (default: RECALL_LOCAL_MODEL, else qwen3:1.7b)")
+    common(sp)
+
     sp = sub.add_parser("eval", help="score retrieval against a JSONL of questions")
     sp.add_argument("cases")
     sp.add_argument("-k", type=int, default=5)
@@ -45,15 +55,41 @@ class AskError(Exception):
     """A failed `ask`, with a message fit to print."""
 
 
-def _ask_local(args, hits):
-    from recall.local import DEFAULT_LOCAL_MODEL, DEFAULT_URL, LocalModelError, answer_local
+def _local_model(args) -> tuple[str, str]:
+    from recall.local import DEFAULT_LOCAL_MODEL, DEFAULT_URL
 
     model = args.model or os.environ.get("RECALL_LOCAL_MODEL") or DEFAULT_LOCAL_MODEL
-    url = os.environ.get("RECALL_OLLAMA_URL") or DEFAULT_URL
+    return model, os.environ.get("RECALL_OLLAMA_URL") or DEFAULT_URL
+
+
+def _ask_local(args, hits, question=None):
+    from recall.local import LocalModelError, answer_local
+
+    model, url = _local_model(args)
     try:
-        return answer_local(args.question, hits, model=model, url=url)
+        return answer_local(question or args.question, hits, model=model, url=url)
     except LocalModelError as e:
         raise AskError(str(e)) from e
+
+
+def _quiz(args, idx, home):
+    import random
+
+    from recall.local import complete_local
+    from recall.quiz import Quiz, load_exclude, pick_passage
+
+    model, url = _local_model(args)
+    # writing and checking questions isn't time-critical, so it can use a stronger model
+    quiz_model = os.environ.get("RECALL_QUIZ_MODEL") or model
+    rng, exclude = random.Random(), load_exclude(home)
+    chunks: list = []
+
+    def pick(topic):
+        if not topic and not chunks:
+            chunks.extend(idx.all_chunks())
+        return pick_passage(idx.search, chunks, topic, rng, exclude)
+
+    return Quiz(lambda prompt: complete_local(prompt, model=quiz_model, url=url), pick=pick), model
 
 
 def _ask_claude(args, hits):
@@ -122,6 +158,24 @@ def main(argv: list[str] | None = None, embed_model=None) -> int:
         print(f"\nhit rate@{res.k}: {res.hit_rate:.0%}   MRR: {res.mrr:.2f}   ({len(res.rows)} questions)")
         return 0
 
+    if args.cmd in ("chat", "quiz"):
+        from recall.chat import _run_quiz, run_chat
+        from recall.feedback import Log
+        from recall.local import LocalModelError
+
+        log = Log(home / "log.jsonl")
+        quiz, model = _quiz(args, idx, home)
+        try:
+            if args.cmd == "quiz":
+                _run_quiz(quiz, args.topic, log, model, input, print)
+            else:
+                run_chat(idx.search, lambda q, hits: _ask_local(args, hits, q), log, model,
+                         quiz=quiz, k=args.k)
+        except (AskError, LocalModelError) as e:
+            print(e)
+            return 1
+        return 0
+
     if args.cmd == "ask":
         hits = idx.search(args.question, k=args.k)
         try:
@@ -130,6 +184,11 @@ def main(argv: list[str] | None = None, embed_model=None) -> int:
             print(e)
             return 1
         print(result.text)
+        if args.local:
+            from recall.feedback import Log
+
+            model, _ = _local_model(args)
+            Log(home / "log.jsonl").answer(args.question, hits, result.text, model)
         if result.cited:
             print("\nSources:")
             for i, h in enumerate(hits, start=1):

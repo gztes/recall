@@ -13,7 +13,7 @@ from chromadb.config import Settings
 SRC, OUT = ".recall/distill/train.jsonl", ".recall/distill/clean.jsonl"
 # Path fragments of notes to keep out of training, one per line. Kept in the
 # git-ignored .recall/ folder because the note names themselves are private.
-EXCLUDE = ".recall/distill/exclude.txt"
+EXCLUDE = ".recall/exclude.txt"  # also used by `recall quiz`
 PERSONAL = tuple(line.strip().lower() for line in open(EXCLUDE, encoding="utf-8")
                  if line.strip() and not line.startswith("#"))
 

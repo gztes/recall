@@ -147,6 +147,11 @@ class NoteIndex:
         norms = np.linalg.norm(m, axis=1) * np.linalg.norm(q)
         return (m @ q / np.where(norms == 0, 1, norms)).tolist()
 
+    def all_chunks(self) -> list[tuple[str, str, str]]:
+        """Every chunk as (path, title, text): for picking random quiz passages."""
+        stored = self._collection.get(include=["documents", "metadatas"])
+        return [(m["path"], m["title"], t) for t, m in zip(stored["documents"], stored["metadatas"])]
+
     def chunk_count(self) -> int:
         return self._collection.count()
 
