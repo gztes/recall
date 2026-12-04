@@ -32,13 +32,32 @@ def answer_local(
         return Answer(NO_ANSWER)
 
     system, user = build_messages(question, hits)
+    content = _chat(
+        [{"role": "system", "content": system}, {"role": "user", "content": user}], model, url
+    )
+    # some models think anyway, and may not send the opening tag
+    text = content.rpartition("</think>")[2].strip()
+    return Answer(text, cited_hits(text, hits))
+
+
+def complete_local(prompt: str, model: str = DEFAULT_LOCAL_MODEL, url: str = DEFAULT_URL,
+                   temperature: float = 0.3) -> str:
+    """One plain prompt, one reply: used by the quiz to write and check questions."""
+    content = _chat([{"role": "user", "content": prompt}], model, url, temperature)
+    return content.rpartition("</think>")[2].strip()
+
+
+def _chat(messages: list[dict], model: str, url: str, temperature: float = 0) -> str:
+    if urlsplit(url).hostname not in LOOPBACK or model.endswith("cloud"):
+        raise LocalModelError("--local only uses models on this machine, so your notes stay here.")
     body = {
         "model": model,
-        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        "messages": messages,
         "stream": False,
         "think": False,
+        "keep_alive": "30m",  # stay loaded between questions in a chat or revision session
         # the default context can be smaller than the sources, and Ollama truncates silently
-        "options": {"num_ctx": 8192, "temperature": 0},
+        "options": {"num_ctx": 8192, "temperature": temperature},
     }
     request = urllib.request.Request(
         f"{url.rstrip('/')}/api/chat",
@@ -48,14 +67,10 @@ def answer_local(
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
         with opener.open(request, timeout=600) as response:
-            content = json.load(response)["message"]["content"]
+            return json.load(response)["message"]["content"]
     except urllib.error.HTTPError as e:
         if e.code == 404:
             raise LocalModelError(f"Model not found. Run: ollama pull {model}") from e
         raise LocalModelError(f"Ollama returned an error ({e.code}).") from e
     except OSError as e:
         raise LocalModelError("Couldn't reach Ollama. Is it running?") from e
-
-    # some models think anyway, and may not send the opening tag
-    text = content.rpartition("</think>")[2].strip()
-    return Answer(text, cited_hits(text, hits))

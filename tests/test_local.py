@@ -159,3 +159,35 @@ def test_ask_local_does_not_quote_uncited_passages(tmp_path, embed, capsys, monk
     (notes / "bread.md").write_text("Sourdough rises overnight.", encoding="utf-8")
     out = ask(tmp_path, embed, capsys, notes, "--local")
     assert ("Kelly odds." in out) + ("Sourdough rises" in out) == 1
+
+
+def test_plain_prompt_call_keeps_the_model_loaded_between_questions(ollama):
+    from recall.local import complete_local
+
+    ollama.reply = {"message": {"content": "<think>hm</think>What is Kelly?"}}
+    assert complete_local("write a question", model="m", url=ollama.url) == "What is Kelly?"
+    body = ollama.requests[-1][1]
+    assert body["messages"] == [{"role": "user", "content": "write a question"}]
+    assert body["keep_alive"] == "30m"
+
+
+def test_ask_local_logs_the_answer_for_later_training(tmp_path, embed, capsys, monkeypatch, ollama):
+    monkeypatch.setenv("RECALL_OLLAMA_URL", ollama.url)
+    main(["index", str(FIXTURES), "--home", str(tmp_path)], embed_model=embed)
+    main(["ask", "Kelly odds", "--local", "--home", str(tmp_path)], embed_model=embed)
+    row = json.loads((tmp_path / "log.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert row["question"] == "Kelly odds" and row["model"] == "qwen3:1.7b"
+
+
+def test_chat_answers_typed_questions_with_the_configured_model(tmp_path, embed, capsys, monkeypatch, ollama):
+    monkeypatch.setenv("RECALL_OLLAMA_URL", ollama.url)
+    monkeypatch.setenv("RECALL_LOCAL_MODEL", "recall-qwen")
+    lines = iter(["Kelly odds", "/good", "/quit"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(lines))
+    main(["index", str(FIXTURES), "--home", str(tmp_path)], embed_model=embed)
+    code = main(["chat", "--home", str(tmp_path)], embed_model=embed)
+    out = capsys.readouterr().out
+    assert code == 0 and "Bet edge over odds" in out
+    assert ollama.requests[-1][1]["model"] == "recall-qwen"
+    rows = [json.loads(x) for x in (tmp_path / "log.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert rows[-1]["verdict"] == "good"

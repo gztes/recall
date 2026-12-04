@@ -71,9 +71,15 @@ recall index ~/path/to/your/notes   # first run downloads the ~130 MB embedding 
 recall search "kelly criterion"     # retrieval only, no API call
 recall ask "what did I write about the kelly criterion?"
 recall ask "what did I write about the kelly criterion?" --local   # Ollama, no API key
+recall chat                         # type questions in a loop, local model
+recall quiz "kelly criterion"       # read a passage, then answer a question on it
 ```
 
 `--local` needs [Ollama](https://ollama.com) and a model (`ollama pull qwen3:1.7b`, or pick one with `--model`). It only talks to this machine, and prints each cited passage in full. Check those: the base 1.7B model misreads its sources and gives confidently wrong numbers (see Fine-tuned local model below). Speed depends on whether Ollama uses your GPU: about 8 seconds per answer on an Intel Arc laptop GPU, minutes on CPU.
+
+`recall chat` keeps the index and the model loaded, so you just type questions. Inside it, `/show N` prints the passage behind source [N], `/good` and `/bad [correction]` mark the last answer, and `/quiz [topic]` starts a quiz. The quiz shows a passage from your notes first, then asks a question on it and checks your answer against that passage, which is printed again so you can check the check. Set `RECALL_LOCAL_MODEL` for the default answer model and `RECALL_QUIZ_MODEL` for a stronger model to write and check quiz questions. Paths listed in `.recall/exclude.txt` are never quizzed.
+
+Every local answer and quiz attempt is appended to `.recall/log.jsonl` with the exact prompt the model saw, so answers you mark `/good`, or correct with `/bad`, can become the next training set.
 
 The index lives in `.recall/` (git-ignored). Run `recall index` again after editing notes. Only changed notes are re-embedded.
 
@@ -102,12 +108,12 @@ The fine-tuned model matches the 4B model's score at the 1.7B model's speed, and
 - **Numbered sources and forced citations.** The model is told to answer only from the sources and to say so when they don't contain the answer. The citation numbers are parsed and mapped back to file paths, and out-of-range numbers are dropped, so every claim can be checked against a real file.
 - **Incremental indexing.** A manifest of SHA-256 hashes per note decides what to re-embed. The manifest is saved after each note, so an interrupted run resumes instead of starting over.
 - **Retrieval is what gets measured.** Generation quality is hard to score automatically, but if retrieval misses the right note, no model can answer from it. So the eval checks retrieval with standard IR metrics, and `pytest -m slow` fails if quality drops below hit@3 = 0.9.
-- **Tests run offline.** The unit tests swap the real model for a deterministic bag-of-words embedding, and the Claude client for a recording fake, so the 77 fast tests run in seconds with no network.
+- **Tests run offline.** The unit tests swap the real model for a deterministic bag-of-words embedding, and the Claude client for a recording fake, so the 94 fast tests run in seconds with no network.
 
 ## Tests
 
 ```bash
-pytest            # 77 fast tests, offline
+pytest            # 94 fast tests, offline
 pytest -m slow    # end-to-end retrieval quality with the real embedding model
 ```
 
@@ -116,12 +122,13 @@ pytest -m slow    # end-to-end retrieval quality with the real embedding model
 - A cross-encoder reranker over the top 20 chunks, to fix questions where the right note is found but not first.
 - Compare embedding models (bge-small vs bge-base vs a multilingual model for French notes) with the same eval.
 - Improve retrieval on numeric facts: in the 20-question test, every model missed the same two questions, probably because search never surfaced the right passage.
+- Retrain from the answer log: turn marked answers and corrections into training rows.
 - PDF support.
 
 ## Stack
 
 Python · LlamaIndex · ChromaDB · FastEmbed (`bge-small-en-v1.5`) · Claude (Anthropic SDK) · Ollama (optional) · TRL + PEFT on Hugging Face Jobs (training) · pytest
 
-The BM25 scoring, hybrid search, local answers and training pipeline were written with an AI coding assistant.
+The BM25 scoring, hybrid search, local answers, chat, quiz and training pipeline were written with an AI coding assistant.
 
 MIT licensed.
