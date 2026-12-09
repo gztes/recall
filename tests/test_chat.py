@@ -164,3 +164,25 @@ def test_a_failed_answer_is_reported_and_the_chat_goes_on(tmp_path):
     out = "\n".join(printed)
     assert "Ollama returned an error (500)." in out and "try again" in out
     assert "Bet edge over odds [1]." in out
+
+
+def test_ctrl_c_while_waiting_cancels_that_answer_and_the_chat_goes_on(tmp_path):
+    calls = []
+
+    def slow(q, hits):
+        calls.append(q)
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+        return Answer("Bet edge over odds [1].", [hits[0]])
+
+    printed = []
+    run_chat(search=lambda q, k: HITS, answer=slow, log=Log(tmp_path / "log.jsonl"), model="m",
+             input_fn=scripted(["first", "second"]), print_fn=lambda *a: printed.append(" ".join(map(str, a))))
+    out = "\n".join(printed)
+    assert "Cancelled" in out
+    assert "Bet edge over odds [1]." in out
+
+
+def test_says_it_is_thinking_before_a_slow_answer(tmp_path):
+    out, _ = chat(tmp_path, ["kelly?"])
+    assert out.index("thinking") < out.index("Bet edge over odds")

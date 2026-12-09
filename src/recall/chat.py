@@ -74,8 +74,12 @@ def run_chat(
             continue
 
         hits = search(line, k)
+        print_fn("thinking... (Ctrl+C to cancel)")
         try:
             result = answer(line, hits)
+        except KeyboardInterrupt:
+            print_fn("Cancelled. Ask another question, or /quit.\n")
+            continue
         except Exception as e:  # noqa: BLE001  a GPU hiccup shouldn't end the session
             print_fn(f"{e} Ollama usually recovers: try again.\n")
             continue
