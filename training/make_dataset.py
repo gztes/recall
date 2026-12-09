@@ -19,7 +19,7 @@ from recall.answer import build_messages
 from recall.distill import clean_question, keep_answer, too_similar
 from recall.index import NoteIndex
 from recall.local import answer_local
-from recall.quiz import ASK_FOR_QUESTION
+from recall.quiz import ASK_FOR_QUESTION, load_exclude
 
 TEACHER = "qwen3:4b-instruct"
 OUT = Path(".recall/distill/train.jsonl")
@@ -62,8 +62,11 @@ def main(target: int) -> None:
     kept = len(done)
 
     idx = NoteIndex(".recall")
-    stored = idx._collection.get(include=["documents"])
-    chunks = [(i, t) for i, t in zip(stored["ids"], stored["documents"]) if len(t) > 300]
+    stored = idx._collection.get(include=["documents", "metadatas"])
+    exclude = load_exclude(".recall")  # private notes never become training data
+    chunks = [(i, t) for i, t, m in zip(stored["ids"], stored["documents"], stored["metadatas"])
+              if len(t) > 300 and not any(x in m["path"].replace("\\", "/").lower() for x in exclude)]
+    print(f"{len(chunks)} eligible chunks", flush=True)
     random.Random(0).shuffle(chunks)
 
     for chunk_id, text in chunks:
