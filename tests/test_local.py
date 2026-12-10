@@ -19,6 +19,12 @@ HITS = [
 ]
 
 
+@pytest.fixture(autouse=True)
+def _default_local_model(monkeypatch):
+    """Ignore the developer's own RECALL_LOCAL_MODEL, so tests see the built-in default."""
+    monkeypatch.delenv("RECALL_LOCAL_MODEL", raising=False)
+
+
 @pytest.fixture
 def ollama():
     """A real HTTP server that speaks Ollama's /api/chat, so the wire format is tested."""
